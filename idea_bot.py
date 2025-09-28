@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 class Config:
     SHEET_ID = '1D6yYvO7PTFnwKbuvMuUvjoIkP2n56JU4AH7dkWznn4M'
     SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
-    CACHE_TTL = 300  # 5분 캐시
+    CACHE_TTL = 5  # 5분 캐시
     MAX_RETRIES = 3
     MAX_CACHE_SIZE = 1000
     HACK_COOLDOWN_HOURS = 3
@@ -874,3 +874,4 @@ if __name__ == "__main__":
     
     trpg_bot = TRPGBot()
     trpg_bot.run(bot_token)
+
