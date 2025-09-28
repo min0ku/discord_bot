@@ -84,7 +84,7 @@ def handle_errors(default_return=None):
     return decorator
 
 class SheetManager:
-    """구글 시트 관리 클래스 - QA 완료 버전"""
+    """구글 시트 관리 클래스"""
     
     def __init__(self):
         self._sheet = None
@@ -94,7 +94,7 @@ class SheetManager:
         self._hack_cache = {}
         self._hack_status_cache = {}
         self._cache_time = 0
-        self._column_maps = {}  # 시트별 컬럼 매핑
+        self._column_maps = {}
     
     def _get_credentials(self):
         """인증 정보 가져오기"""
@@ -124,7 +124,7 @@ class SheetManager:
         """컬럼 매핑 생성"""
         try:
             headers = worksheet.row_values(1)
-            return {header.lower().strip(): idx + 1 for idx, header in enumerate(headers) if header}
+            return {str(header).lower().strip(): idx + 1 for idx, header in enumerate(headers) if header}
         except Exception as e:
             logger.error(f"Failed to build column map: {e}")
             return {}
@@ -151,7 +151,7 @@ class SheetManager:
     
     @handle_errors(default_return=False)
     async def _refresh_cache(self):
-        """캐시 갱신"""
+        """캐시 갱신 - 안전한 문자열 변환"""
         if not self._sheet and not await self._connect_sheet():
             return False
         
@@ -163,14 +163,15 @@ class SheetManager:
             self._member_cache = {}
             
             for idx, record in enumerate(member_records, start=2):
-                if record.get('name'):
+                name = str(record.get('name', '')).strip()
+                if name:
                     character = Character(
-                        name=record['name'],
-                        ANA=int(record.get('ANA', 0)),
-                        INS=int(record.get('INS', 0)),
-                        IMA=int(record.get('IMA', 0)),
-                        group=record.get('group', ''),
-                        keyward_get=record.get('keyward_get', ''),
+                        name=name,
+                        ANA=int(record.get('ANA', 0)) if str(record.get('ANA', 0)).isdigit() else 0,
+                        INS=int(record.get('INS', 0)) if str(record.get('INS', 0)).isdigit() else 0,
+                        IMA=int(record.get('IMA', 0)) if str(record.get('IMA', 0)).isdigit() else 0,
+                        group=str(record.get('group', '')).strip(),
+                        keyward_get=str(record.get('keyward_get', '')).strip(),
                         row_number=idx
                     )
                     self._member_cache[character.name.lower()] = character
@@ -178,15 +179,18 @@ class SheetManager:
             # Keyword 데이터
             general_sheet = self._sheet.worksheet('general')
             keyword_records = general_sheet.get_all_records()
-            self._keyword_cache = {
-                record['keyword'].lower(): KeywordData(
-                    keyword=record['keyword'],
-                    score=int(record.get('score', 0)),
-                    type=record.get('type', '일반'),
-                    group=record.get('group', 'common'),
-                    description=record.get('description', '')
-                ) for record in keyword_records if record.get('keyword')
-            }
+            self._keyword_cache = {}
+            
+            for record in keyword_records:
+                keyword = str(record.get('keyword', '')).strip()
+                if keyword:
+                    self._keyword_cache[keyword.lower()] = KeywordData(
+                        keyword=keyword,
+                        score=int(record.get('score', 0)) if str(record.get('score', 0)).isdigit() else 0,
+                        type=str(record.get('type', '일반')).strip(),
+                        group=str(record.get('group', 'common')).strip(),
+                        description=str(record.get('description', '')).strip()
+                    )
             
             # Special responses
             try:
@@ -195,9 +199,9 @@ class SheetManager:
                 self._special_cache = {}
                 
                 for record in special_records:
-                    char_name = record.get('character_name', '').lower().strip()
-                    keyword = record.get('keyword', '').lower().strip()
-                    special_text = record.get('special_text', '').strip()
+                    char_name = str(record.get('character_name', '')).lower().strip()
+                    keyword = str(record.get('keyword', '')).lower().strip()
+                    special_text = str(record.get('special_text', '')).strip()
                     
                     if char_name and keyword and special_text:
                         cache_key = f"{char_name}:{keyword}"
@@ -210,14 +214,17 @@ class SheetManager:
             try:
                 hack_sheet = self._sheet.worksheet('hack')
                 hack_records = hack_sheet.get_all_records()
-                self._hack_cache = {
-                    record['keyword'].lower().strip(): HackData(
-                        keyword=record['keyword'],
-                        password=record['password'].upper(),
-                        description=record['description'],
-                        difficulty=record.get('difficulty', 'easy').lower()
-                    ) for record in hack_records if record.get('keyword')
-                }
+                self._hack_cache = {}
+                
+                for record in hack_records:
+                    keyword = str(record.get('keyword', '')).strip()
+                    if keyword:
+                        self._hack_cache[keyword.lower()] = HackData(
+                            keyword=keyword,
+                            password=str(record.get('password', '')).upper().strip(),
+                            description=str(record.get('description', '')).strip(),
+                            difficulty=str(record.get('difficulty', 'easy')).lower().strip()
+                        )
             except gspread.WorksheetNotFound:
                 logger.warning("hack 시트가 없습니다.")
                 self._hack_cache = {}
@@ -230,18 +237,18 @@ class SheetManager:
                 self._hack_status_cache = {}
                 
                 for idx, record in enumerate(hack_status_records, start=2):
-                    char_name = record.get('character_name', '').lower().strip()
-                    keyword = record.get('keyword', '').lower().strip()
+                    char_name = str(record.get('character_name', '')).lower().strip()
+                    keyword = str(record.get('keyword', '')).lower().strip()
                     if char_name and keyword:
                         cache_key = f"{char_name}:{keyword}"
                         self._hack_status_cache[cache_key] = HackStatus(
-                            character_name=record['character_name'],
-                            keyword=record['keyword'],
-                            attempts_used=int(record.get('attempts_used', 0)),
-                            last_attempt=record.get('last_attempt', ''),
-                            success=str(record.get('success', 'false')).lower() == 'true',
-                            cooldown_until=record.get('cooldown_until', ''),
-                            current_game_data=record.get('current_game_data', ''),
+                            character_name=str(record.get('character_name', '')).strip(),
+                            keyword=str(record.get('keyword', '')).strip(),
+                            attempts_used=int(record.get('attempts_used', 0)) if str(record.get('attempts_used', 0)).isdigit() else 0,
+                            last_attempt=str(record.get('last_attempt', '')).strip(),
+                            success=str(record.get('success', 'false')).lower().strip() == 'true',
+                            cooldown_until=str(record.get('cooldown_until', '')).strip(),
+                            current_game_data=str(record.get('current_game_data', '')).strip(),
                             row_number=idx
                         )
             except Exception as e:
@@ -263,34 +270,34 @@ class SheetManager:
     async def get_character(self, name: str) -> Optional[Character]:
         if time.time() - self._cache_time > Config.CACHE_TTL:
             await self._refresh_cache()
-        return self._member_cache.get(name.lower().strip())
+        return self._member_cache.get(str(name).lower().strip())
     
     async def get_keyword(self, keyword: str) -> Optional[KeywordData]:
         if time.time() - self._cache_time > Config.CACHE_TTL:
             await self._refresh_cache()
-        return self._keyword_cache.get(keyword.lower().strip())
+        return self._keyword_cache.get(str(keyword).lower().strip())
     
     async def get_special_response(self, character_name: str, keyword: str) -> Optional[str]:
         if time.time() - self._cache_time > Config.CACHE_TTL:
             await self._refresh_cache()
-        cache_key = f"{character_name.lower().strip()}:{keyword.lower().strip()}"
+        cache_key = f"{str(character_name).lower().strip()}:{str(keyword).lower().strip()}"
         return self._special_cache.get(cache_key)
     
     async def get_hack_data(self, keyword: str) -> Optional[HackData]:
         if time.time() - self._cache_time > Config.CACHE_TTL:
             await self._refresh_cache()
-        return self._hack_cache.get(keyword.lower().strip())
+        return self._hack_cache.get(str(keyword).lower().strip())
     
     async def get_hack_status(self, character_name: str, keyword: str) -> Optional[HackStatus]:
         if time.time() - self._cache_time > Config.CACHE_TTL:
             await self._refresh_cache()
-        cache_key = f"{character_name.lower().strip()}:{keyword.lower().strip()}"
+        cache_key = f"{str(character_name).lower().strip()}:{str(keyword).lower().strip()}"
         return self._hack_status_cache.get(cache_key)
     
     def generate_word_pool(self, target_word: str, difficulty: str, character_name: str, keyword: str) -> List[str]:
         """캐릭터별 고정 단어 풀 생성"""
         word_length = len(target_word)
-        seed_string = f"{character_name.lower().strip()}_{keyword.lower().strip()}"
+        seed_string = f"{str(character_name).lower().strip()}_{str(keyword).lower().strip()}"
         seed_value = abs(hash(seed_string)) % (2**31)
         rng = random.Random(seed_value)
         
@@ -370,7 +377,7 @@ class SheetManager:
         if len(guess) != len(target):
             return 0, 0
         
-        char_matches = sum(1 for g, t in zip(guess.upper(), target.upper()) if g == t)
+        char_matches = sum(1 for g, t in zip(str(guess).upper(), str(target).upper()) if g == t)
         return char_matches, char_matches
     
     @handle_errors(default_return=False)
@@ -386,10 +393,10 @@ class SheetManager:
                 logger.error("keyward_get 컬럼을 찾을 수 없습니다")
                 return False
             
-            keyword_list = [k.strip() for k in character.keyward_get.split(',') if k.strip()]
+            keyword_list = [k.strip() for k in str(character.keyward_get).split(',') if k.strip()]
             
-            if new_keyword not in keyword_list:
-                keyword_list.append(new_keyword)
+            if str(new_keyword).strip() not in keyword_list:
+                keyword_list.append(str(new_keyword).strip())
                 updated_keywords = ','.join(keyword_list)
                 
                 member_sheet.update_cell(character.row_number, keyward_col, updated_keywords)
@@ -411,13 +418,13 @@ class SheetManager:
             hack_status_sheet = self._ensure_hack_status_sheet()
             
             data = [
-                hack_status.character_name,
-                hack_status.keyword,
-                hack_status.attempts_used,
-                hack_status.last_attempt,
+                str(hack_status.character_name),
+                str(hack_status.keyword),
+                str(hack_status.attempts_used),
+                str(hack_status.last_attempt),
                 str(hack_status.success).lower(),
-                hack_status.cooldown_until,
-                hack_status.current_game_data
+                str(hack_status.cooldown_until),
+                str(hack_status.current_game_data)
             ]
             
             if hack_status.row_number > 0:
@@ -429,7 +436,7 @@ class SheetManager:
                 hack_status.row_number = len(hack_status_sheet.get_all_values())
             
             # 캐시 업데이트
-            cache_key = f"{hack_status.character_name.lower()}:{hack_status.keyword.lower()}"
+            cache_key = f"{str(hack_status.character_name).lower()}:{str(hack_status.keyword).lower()}"
             self._hack_status_cache[cache_key] = hack_status
             
             return True
@@ -515,7 +522,7 @@ class JudgmentEngine:
         )
 
 class TRPGBot:
-    """통합 TRPG 봇 - QA 완료"""
+    """통합 TRPG 봇"""
     
     def __init__(self):
         self.sheet_manager = SheetManager()
@@ -541,8 +548,8 @@ class TRPGBot:
             await self._handle_message(message)
     
     def _parse_message(self, content: str) -> Dict[str, Any]:
-        """메시지 파싱 개선"""
-        content = content.strip()
+        """메시지 파싱"""
+        content = str(content).strip()
         words = [word for word in content.split() if not word.startswith('<@')]
         
         result = {
@@ -572,7 +579,6 @@ class TRPGBot:
                     result['type'] = 'hack_start'
                     result['hack_target'] = words[1]
                 else:
-                    # 해킹 진행 중 (단어 선택 또는 문장 입력)
                     result['type'] = 'hack_guess'
                     result['hack_guess'] = ' '.join(words[1:])
                 return result
@@ -587,7 +593,7 @@ class TRPGBot:
     async def _handle_message(self, message):
         """메시지 처리"""
         parsed = self._parse_message(message.content)
-        username = message.author.display_name
+        username = str(message.author.display_name)
         
         if parsed['type'] == 'stat_judgment':
             await self._handle_stat_judgment(message, username, parsed['stat'])
@@ -792,11 +798,11 @@ class TRPGBot:
             await message.reply("❌ 게임 데이터가 손상되었습니다. 새 게임을 시작하세요.")
             return
         
-        target = game_data["target"]
-        attempts_left = game_data["attempts_left"]
+        target = str(game_data["target"]).strip()
+        attempts_left = int(game_data["attempts_left"])
         
         # 정답 확인
-        if guess.upper().strip() == target.upper().strip():
+        if str(guess).upper().strip() == target.upper():
             # 성공!
             current_game.success = True
             current_game.current_game_data = ""
@@ -805,7 +811,7 @@ class TRPGBot:
             await self.sheet_manager.save_hack_status(current_game)
             
             response = (f"🔒 THE VAULT TERMINAL\n"
-                       f"> {guess.upper()}\n"
+                       f"> {str(guess).upper()}\n"
                        f"> ACCESS GRANTED\n\n"
                        f"{current_hack_data.description}")
             await message.reply(response)
@@ -838,9 +844,9 @@ class TRPGBot:
             char_matches, pos_matches = self.sheet_manager.check_word_match(guess, target)
             
             response = (f"🔒 THE VAULT TERMINAL\n"
-                       f"> {guess.upper()}\n"
+                       f"> {str(guess).upper()}\n"
                        f"> {char_matches}/{len(target)} 글자 일치, 올바른 위치: {pos_matches}개\n"
-                       f"> {attempts_left} attempt(s) left: " + "■" * attempts_left + "□" * (attempts_left) + "\n\n"
+                       f"> {attempts_left} attempt(s) left: " + "■" * attempts_left + "\n\n"
                        f"```\n{game_data['terminal_display']}\n```")
         else:
             # Hard 난이도는 힌트 없음
