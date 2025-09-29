@@ -416,10 +416,11 @@ class JudgmentBot:
 
 # 메인 실행
 if __name__ == "__main__":
-    token = os.getenv('DISCORD_TOKEN')
+    token = os.getenv('DISCORD_TOKEN_IDEA')
     if not token:
-        logger.error("DISCORD_TOKEN environment variable not set")
+        logger.error("DISCORD_TOKEN_IDEA environment variable not set")
         exit(1)
     
     bot = JudgmentBot()
     bot.run(token)
+
