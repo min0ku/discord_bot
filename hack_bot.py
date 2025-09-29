@@ -38,9 +38,9 @@ class Config:
     
     # 난이도별 설정
     DIFFICULTY_SETTINGS = {
-        'easy': {'attempts': 3, 'words': 8, 'cooldown_min': 5},
-        'medium': {'attempts': 3, 'words': 10, 'cooldown_min': 10},
-        'hard': {'attempts': 3, 'words': 0, 'cooldown_min': 15}
+        'easy': {'attempts': 3, 'words': 8, 'cooldown_min': 5, 'word_length': 4},
+        'medium': {'attempts': 3, 'words': 10, 'cooldown_min': 10, 'word_length': 5},
+        'hard': {'attempts': 3, 'words': 12, 'cooldown_min': 15, 'word_length': 6}
     }
 
 # 데이터 클래스
@@ -52,7 +52,6 @@ class Character:
 @dataclass(frozen=True, slots=True)
 class HackTarget:
     keyword: str
-    password: str
     description: str
     difficulty: str
 
@@ -153,14 +152,13 @@ class SheetCache:
                     if rec.get('name')
                 }
                 
-                # Hack targets 캐싱
+                # Hack targets 캐싱 (password 제거)
                 hack_sheet = self._sheet.worksheet('hack')
                 hack_records = hack_sheet.get_all_records()
                 
                 self._hack_cache = {
                     self._safe_str(rec['keyword']).lower(): HackTarget(
                         keyword=self._safe_str(rec['keyword']),
-                        password=self._safe_str(rec.get('password', rec.get('pw', ''))).upper(),
                         description=self._safe_str(rec.get('description', '')),
                         difficulty=self._safe_str(rec.get('difficulty', 'easy')).lower()
                     )
@@ -255,48 +253,37 @@ class TerminalGenerator:
     JUNK_CHARS = "!@#$%^&*(){}<>?/.,;:+-=_|\\~`"
     SPECIAL_PAIRS = [('[]', 'bracket'), ('{}', 'brace'), ('()', 'paren'), ('<>', 'angle')]
     
+    WORD_POOL = [
+        "FIRE", "HACK", "CODE", "BOOT", "QUIT", "SAVE", "LOAD", "LOCK",
+        "DATA", "DISK", "FILE", "MAIN", "ROOT", "USER", "PASS", "WORD",
+        "TERM", "TECH", "GRID", "NODE", "LINK", "PORT", "HOST", "CORE",
+        "BANK", "CHIP", "MESH", "SYNC", "FLOW", "ZONE", "PATH", "WORK",
+        "LOGIN", "ADMIN", "USERS", "CACHE", "DEBUG", "ERROR", "MOUNT",
+        "SHELL", "BYTES", "CLEAR", "POWER", "RESET", "ARRAY", "BREAK",
+        "PRINT", "INPUT", "WHILE", "CLASS", "YIELD", "RAISE", "TRACE"
+    ]
+    
     @classmethod
-    def generate_word_pool(cls, target: str, difficulty: str, seed_str: str) -> List[str]:
-        """캐릭터별 고정 단어 풀 - 무한루프 방지"""
+    def generate_word_pool(cls, difficulty: str, seed_str: str) -> List[str]:
+        """캐릭터별 고정 단어 풀"""
         settings = Config.DIFFICULTY_SETTINGS[difficulty]
         count = settings['words']
+        word_length = settings['word_length']
         
-        if count == 0:  # Hard 난이도
-            return []
-        
-        word_length = len(target)
         rng = random.Random(abs(hash(seed_str)) % (2**31))
         
-        all_words = [
-            "FIRE", "HACK", "CODE", "BOOT", "QUIT", "SAVE", "LOAD", "LOCK",
-            "DATA", "DISK", "FILE", "MAIN", "ROOT", "USER", "PASS", "WORD",
-            "TERM", "TECH", "GRID", "NODE", "LINK", "PORT", "HOST", "CORE",
-            "BANK", "CHIP", "MESH", "SYNC", "FLOW", "ZONE", "PATH", "WORK",
-            "LOGIN", "ADMIN", "USERS", "CACHE", "DEBUG", "ERROR", "MOUNT",
-            "SHELL", "BYTES", "CLEAR", "POWER", "RESET", "ARRAY", "BREAK"
-        ]
+        # 해당 길이의 단어만 필터링
+        same_length = [w for w in cls.WORD_POOL if len(w) == word_length]
         
-        same_length = [w for w in all_words if len(w) == word_length and w != target.upper()]
+        # 충분한 단어 선택
+        if len(same_length) >= count:
+            selected = rng.sample(same_length, count)
+        else:
+            # 부족하면 있는 것만 사용
+            selected = same_length[:]
+            logger.warning(f"Only {len(selected)} words available for length {word_length}")
         
-        # 부족하면 랜덤 생성 (최대 시도 제한으로 무한루프 방지)
-        chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        max_attempts = 1000
-        attempts = 0
-        
-        while len(same_length) < count - 1 and attempts < max_attempts:
-            attempts += 1
-            word = ''.join(rng.choices(chars, k=word_length))
-            if word not in same_length and word != target.upper():
-                same_length.append(word)
-        
-        # 충분한 단어를 못 모았으면 있는 것만 사용
-        if len(same_length) < count - 1:
-            logger.warning(f"Could only generate {len(same_length)} words for length {word_length}")
-        
-        selected = rng.sample(same_length, min(count - 1, len(same_length)))
-        selected.append(target.upper())
         rng.shuffle(selected)
-        
         return selected
     
     @classmethod
@@ -508,48 +495,38 @@ class HackBot:
     async def _create_game(self, message, character: Character, target: HackTarget):
         """새 게임 생성"""
         settings = Config.DIFFICULTY_SETTINGS[target.difficulty]
+        seed = f"{character.name}_{target.keyword}"
+        rng = random.Random(abs(hash(seed)) % (2**31))
         
-        if target.difficulty == 'hard':
-            game_state = GameState(
-                target=target.password,
-                words=[],
-                special_chars=[],
-                attempts_left=settings['attempts'],
-                difficulty='hard',
-                terminal_display=''
-            )
-            
-            response = (
-                "🔒 THE VAULT TERMINAL\n"
-                "ENTER PASSWORD NOW\n"
-                f"{settings['attempts']} attempt(s) left: " + "■ " * settings['attempts'] + "\n\n"
-                "[<back]"
-            )
+        words = self.terminal.generate_word_pool(target.difficulty, seed)
+        special_chars = self.terminal.generate_special_chars(rng)
+        
+        # 정답은 단어 중 하나
+        if words:
+            answer = rng.choice(words)
         else:
-            seed = f"{character.name}_{target.keyword}"
-            rng = random.Random(abs(hash(seed)) % (2**31))
-            
-            words = self.terminal.generate_word_pool(target.password, target.difficulty, seed)
-            special_chars = self.terminal.generate_special_chars(rng)
-            terminal = self.terminal.generate_display(words, special_chars)
-            
-            game_state = GameState(
-                target=target.password,
-                words=words,
-                special_chars=special_chars,
-                attempts_left=settings['attempts'],
-                difficulty=target.difficulty,
-                terminal_display=terminal
-            )
-            
-            response = (
-                f"🔒 THE VAULT TERMINAL\n"
-                f"ENTER PASSWORD NOW\n"
-                f"{len(target.password)}글자 패스워드\n"
-                f"{settings['attempts']} attempt(s) left: " + "■ " * settings['attempts'] + "\n\n"
-                f"```\n{terminal}\n```\n"
-                f"[<back]"
-            )
+            await message.reply("❌ 게임 생성 실패. 관리자에게 문의하세요.")
+            return
+        
+        terminal = self.terminal.generate_display(words, special_chars)
+        
+        game_state = GameState(
+            target=answer,
+            words=words,
+            special_chars=special_chars,
+            attempts_left=settings['attempts'],
+            difficulty=target.difficulty,
+            terminal_display=terminal
+        )
+        
+        response = (
+            f"🔒 THE VAULT TERMINAL\n"
+            f"ENTER PASSWORD NOW\n"
+            f"{len(answer)}글자 패스워드\n"
+            f"{settings['attempts']} attempt(s) left: " + "■ " * settings['attempts'] + "\n\n"
+            f"```\n{terminal}\n```\n"
+            f"[<back]"
+        )
         
         # 상태 저장
         status = HackStatus(
@@ -612,7 +589,7 @@ class HackBot:
             return
         
         # 단어 풀에 없는 입력
-        if game.difficulty != 'hard' and guess_upper not in game.words:
+        if guess_upper not in game.words:
             game.attempts_left -= 1
             
             if game.attempts_left <= 0:
@@ -637,24 +614,16 @@ class HackBot:
             return
         
         # 힌트 제공
-        if game.difficulty != 'hard':
-            matches = sum(1 for g, t in zip(guess_upper, game.target.upper()) if g == t)
-            
-            response = (
-                f"🔒 THE VAULT TERMINAL\n"
-                f"> {guess_upper}\n"
-                f"> {matches}/{len(game.target)} 글자 일치\n"
-                f"> {game.attempts_left} attempt(s) left: " + "■ " * game.attempts_left + "\n\n"
-                f"```\n{game.terminal_display}\n```\n"
-                f"[<back]"
-            )
-        else:
-            response = (
-                f"🔒 THE VAULT TERMINAL\n"
-                f"> INCORRECT PASSWORD\n"
-                f"> {game.attempts_left} attempt(s) left: " + "■ " * game.attempts_left + "\n\n"
-                f"[<back]"
-            )
+        matches = sum(1 for g, t in zip(guess_upper, game.target.upper()) if g == t)
+        
+        response = (
+            f"🔒 THE VAULT TERMINAL\n"
+            f"> {guess_upper}\n"
+            f"> {matches}/{len(game.target)} 글자 일치\n"
+            f"> {game.attempts_left} attempt(s) left: " + "■ " * game.attempts_left + "\n\n"
+            f"```\n{game.terminal_display}\n```\n"
+            f"[<back]"
+        )
         
         status.current_game = json.dumps(game.__dict__)
         await self.cache.save_hack_status(status)
