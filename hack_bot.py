@@ -664,9 +664,9 @@ class HackBot:
         self.bot.run(token)
 
 if __name__ == "__main__":
-    token = os.getenv('DISCORD_TOKEN')
+    token = os.getenv('DISCORD_TOKEN_HACK')
     if not token:
-        logger.error("DISCORD_TOKEN not set")
+        logger.error("DISCORD_TOKEN_HACK not set")
         exit(1)
     
     bot = HackBot()
