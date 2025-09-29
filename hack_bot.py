@@ -160,8 +160,8 @@ class SheetCache:
                 self._hack_cache = {
                     self._safe_str(rec['keyword']).lower(): HackTarget(
                         keyword=self._safe_str(rec['keyword']),
-                        password=self._safe_str(rec['password']).upper(),
-                        description=self._safe_str(rec['description']),
+                        password=self._safe_str(rec.get('password', rec.get('pw', ''))).upper(),
+                        description=self._safe_str(rec.get('description', '')),
                         difficulty=self._safe_str(rec.get('difficulty', 'easy')).lower()
                     )
                     for rec in hack_records
@@ -257,7 +257,7 @@ class TerminalGenerator:
     
     @classmethod
     def generate_word_pool(cls, target: str, difficulty: str, seed_str: str) -> List[str]:
-        """캐릭터별 고정 단어 풀"""
+        """캐릭터별 고정 단어 풀 - 무한루프 방지"""
         settings = Config.DIFFICULTY_SETTINGS[difficulty]
         count = settings['words']
         
@@ -278,12 +278,20 @@ class TerminalGenerator:
         
         same_length = [w for w in all_words if len(w) == word_length and w != target.upper()]
         
-        # 부족하면 랜덤 생성
+        # 부족하면 랜덤 생성 (최대 시도 제한으로 무한루프 방지)
         chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        while len(same_length) < count - 1:
+        max_attempts = 1000
+        attempts = 0
+        
+        while len(same_length) < count - 1 and attempts < max_attempts:
+            attempts += 1
             word = ''.join(rng.choices(chars, k=word_length))
             if word not in same_length and word != target.upper():
                 same_length.append(word)
+        
+        # 충분한 단어를 못 모았으면 있는 것만 사용
+        if len(same_length) < count - 1:
+            logger.warning(f"Could only generate {len(same_length)} words for length {word_length}")
         
         selected = rng.sample(same_length, min(count - 1, len(same_length)))
         selected.append(target.upper())
@@ -399,7 +407,7 @@ class HackBot:
         await message.reply(response)
     
     async def _start_hack(self, message, username: str):
-        """해킹 시작"""
+        """해킹 시작 - 대상 목록 표시"""
         character = await self.cache.get_character(username)
         if not character:
             await message.reply("❌ 캐릭터 정보를 찾을 수 없습니다.")
@@ -415,11 +423,19 @@ class HackBot:
                 "All progress will be reset.\n\n"
                 "Continue? Reply 'yes' to terminate or 'no' to resume."
             )
-            # yes/no 대기 로직은 별도 핸들러 필요
             return
         
-        # 대상 선택 대기
-        await message.reply("해킹할 대상을 선택하세요.\n사용법: @봇 해킹 [대상명]")
+        # 대상 목록 표시
+        targets = self.cache.get_all_targets()
+        if not targets:
+            await message.reply("❌ 해킹 가능한 대상이 없습니다.")
+            return
+        
+        target_list = " / ".join(targets)
+        await message.reply(
+            f"🔒 **해킹 대상 선택:**\n{target_list}\n\n"
+            f"사용법: @봇 해킹 [대상명]"
+        )
     
     async def _find_active_game(self, username: str) -> Optional[HackStatus]:
         """진행 중인 게임 찾기"""
@@ -506,7 +522,7 @@ class HackBot:
             response = (
                 "🔒 THE VAULT TERMINAL\n"
                 "ENTER PASSWORD NOW\n"
-                f"{settings['attempts']} attempt(s) left: " + "■" * settings['attempts'] + "\n\n"
+                f"{settings['attempts']} attempt(s) left: " + "■ " * settings['attempts'] + "\n\n"
                 "[<back]"
             )
         else:
@@ -530,7 +546,7 @@ class HackBot:
                 f"🔒 THE VAULT TERMINAL\n"
                 f"ENTER PASSWORD NOW\n"
                 f"{len(target.password)}글자 패스워드\n"
-                f"{settings['attempts']} attempt(s) left: " + "■" * settings['attempts'] + "\n\n"
+                f"{settings['attempts']} attempt(s) left: " + "■ " * settings['attempts'] + "\n\n"
                 f"```\n{terminal}\n```\n"
                 f"[<back]"
             )
@@ -589,7 +605,7 @@ class HackBot:
             await message.reply(
                 f"🔒 THE VAULT TERMINAL\n"
                 f"> DUD REMOVED\n"
-                f"> {game.attempts_left} attempt(s) left: " + "■" * game.attempts_left + "\n\n"
+                f"> {game.attempts_left} attempt(s) left: " + "■ " * game.attempts_left + "\n\n"
                 f"```\n{game.terminal_display}\n```\n"
                 f"[<back]"
             )
@@ -609,7 +625,7 @@ class HackBot:
             await message.reply(
                 f"🔒 THE VAULT TERMINAL\n"
                 f"> INVALID ENTRY\n"
-                f"> {game.attempts_left} attempt(s) left: " + "■" * game.attempts_left
+                f"> {game.attempts_left} attempt(s) left: " + "■ " * game.attempts_left
             )
             return
         
@@ -628,7 +644,7 @@ class HackBot:
                 f"🔒 THE VAULT TERMINAL\n"
                 f"> {guess_upper}\n"
                 f"> {matches}/{len(game.target)} 글자 일치\n"
-                f"> {game.attempts_left} attempt(s) left: " + "■" * game.attempts_left + "\n\n"
+                f"> {game.attempts_left} attempt(s) left: " + "■ " * game.attempts_left + "\n\n"
                 f"```\n{game.terminal_display}\n```\n"
                 f"[<back]"
             )
@@ -636,7 +652,7 @@ class HackBot:
             response = (
                 f"🔒 THE VAULT TERMINAL\n"
                 f"> INCORRECT PASSWORD\n"
-                f"> {game.attempts_left} attempt(s) left: " + "■" * game.attempts_left + "\n\n"
+                f"> {game.attempts_left} attempt(s) left: " + "■ " * game.attempts_left + "\n\n"
                 f"[<back]"
             )
         
