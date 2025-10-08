@@ -554,6 +554,10 @@ class JudgmentBot:
         
         # 응답에서 키워드 추출
         related_keywords = self._extract_keywords_from_description(response)
+
+        #본문에서 키워드 굵은 글씨로 표시 
+        description_display = re.sub(r'\[([^\]]+)\]', r'**\1**', description)
+        response = f"**{keyword_data.keyword}**\n\n{description_display}"
         
         # 버튼이 있으면 View 추가
         if related_keywords:
@@ -610,3 +614,4 @@ if __name__ == "__main__":
     
     bot = JudgmentBot()
     bot.run(token)
+
