@@ -545,18 +545,18 @@ class JudgmentBot:
         await self.cache.update_keywords(character, keyword_data.keyword)
         
         # 기본 설명
-        response = f"**{keyword_data.keyword}**\n\n{keyword_data.description}"
+        description_text = keyword_data.description
         
         # 특별 응답 추가
         special = await self.cache.get_special_response(character.name, keyword_data.keyword)
         if special:
-            response += f"\n\n{special}"
+            description_text += f"\n\n{special}" 
         
         # 응답에서 키워드 추출
-        related_keywords = self._extract_keywords_from_description(response)
+        related_keywords = self._extract_keywords_from_description(description_text)
 
         #본문에서 키워드 굵은 글씨로 표시 
-        description_display = re.sub(r'\[([^\]]+)\]', r'**\1**', description)
+        description_display = re.sub(r'\[([^\]]+)\]', r'**\1**', description_text)
         response = f"**{keyword_data.keyword}**\n\n{description_display}"
         
         # 버튼이 있으면 View 추가
@@ -614,4 +614,5 @@ if __name__ == "__main__":
     
     bot = JudgmentBot()
     bot.run(token)
+
 
