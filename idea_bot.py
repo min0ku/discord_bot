@@ -402,10 +402,10 @@ class JudgmentBot:
             if isinstance(message.channel, discord.Thread):
                 #봇이 스레드 멤버인지 확인 
                 if self.bot.user.id in [m.id for m in message.channel.members]:
-                try: 
-                    await self._handle_message(message)
-                except Exception as e:
-                    logger.error(f"Thread check error: {e}")
+                    try: 
+                        await self._handle_message(message)
+                    except Exception as e:
+                        logger.error(f"Thread check error: {e}")
                 return
                 
             #일반 체널에서는 맨션
@@ -620,6 +620,7 @@ if __name__ == "__main__":
     
     bot = JudgmentBot()
     bot.run(token)
+
 
 
 
