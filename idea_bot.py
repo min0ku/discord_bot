@@ -397,25 +397,31 @@ class JudgmentBot:
         async def on_message(message):
             if message.author.bot:
                 return
-                
-            # 스레드에서는 : 봇이 멤버로 있을 때만 반응
+            
+            # 스레드 체크
             if isinstance(message.channel, discord.Thread):
-                #봇이 스레드 멤버인지 확인 
-                if self.bot.user.id in [m.id for m in message.channel.members]:
-                    try: 
-                        await self._handle_message(message)
-                    except Exception as e:
-                        logger.error(f"Thread check error: {e}")
+                # 봇이 관여한 스레드인지 확인 (히스토리 체크)
+                try:
+                    async for msg in message.channel.history(limit=50):
+                        if self.bot.user in msg.mentions or msg.author.id == self.bot.user.id:
+                            # 봇 관련 스레드 - 멘션 없이도 작동
+                            logger.info(f"Bot's thread, processing message from {message.author.name}")
+                            await self._handle_message(message)
+                            return
+                    logger.info(f"Not bot's thread, ignoring")
+                except Exception as e:
+                    logger.error(f"Thread check error: {e}")
                 return
-                
-            #일반 체널에서는 맨션
+            
+            # 일반 채널
             if self.bot.user not in message.mentions:
                 return
             
             try:
+                logger.info(f"Processing message from {message.author.name}")
                 await self._handle_message(message)
             except Exception as e:
-                logger.error(f"Message handling error: {e}")
+                logger.error(f"Error: {e}")
                 await message.reply("❌ 처리 중 오류가 발생했습니다.")
     
     def _extract_keyword_from_message(self, content: str) -> Optional[str]:
@@ -620,6 +626,7 @@ if __name__ == "__main__":
     
     bot = JudgmentBot()
     bot.run(token)
+
 
 
 
