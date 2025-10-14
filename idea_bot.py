@@ -395,7 +395,7 @@ class JudgmentBot:
         
         @self.bot.event
         async def on_message(message):
-            if message.author.bot or self.bot.user not in message.mentions::
+            if message.author.bot or self.bot.user not in message.mentions:
                 return
             
             # 스레드인 경우: 봇이 생성한 스레드에서만 반응
@@ -621,6 +621,7 @@ if __name__ == "__main__":
     
     bot = JudgmentBot()
     bot.run(token)
+
 
 
 
