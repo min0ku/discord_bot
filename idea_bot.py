@@ -397,18 +397,24 @@ class JudgmentBot:
         async def on_message(message):
             if message.author.bot:
                 return
-            
+                
             # 스레드에서는 : 봇이 멤버로 있을 때만 반응
             if isinstance(message.channel, discord.Thread):
                 #봇이 스레드 멤버인지 확인 
-                if self.bot.user in message.channel.members:
-                    try:
-                        await self._handle_message(message)
-                        return
-                    except Exception as e :
-                        logger.error(f"Message handling error: {e}")
-                        await message.reply("❌ 처리 중 오류가 발생했습니다.")
+                try: 
+                    # 스레드 멤버 목록 가져오기
+                    thread_members = [member async for member in message.channel.fetch_members()]
+                    bot_in_thread = any(member.id == self.bot.user.id for member in thread_members)
+                    
+                    if bot_in_thread:
+                        logger.info(f"Processing message in thread from {message.author.name}")
+                        await self._handle_message(message) 
+                    else:
+                        logger.info(f"Bot not in thread, ignoring")
+                except Exception as e:
+                    logger.error(f"Thread check error: {e}")
                 return
+                
             #일반 체널에서는 맨션
             if self.bot.user not in message.mentions:
                 return
@@ -621,6 +627,7 @@ if __name__ == "__main__":
     
     bot = JudgmentBot()
     bot.run(token)
+
 
 
 
