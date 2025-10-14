@@ -395,16 +395,23 @@ class JudgmentBot:
         
         @self.bot.event
         async def on_message(message):
-            if message.author.bot:
+            if message.author.bot or self.bot.user not in message.mentions::
                 return
             
-            # 스레드 체크
-            is_thread = isinstance(message.channel, discord.Thread)
-            bot_mentioned = self.bot.user in message.mentions
-            
-            # 일반 채널: 멘션 필요 / 스레드: 멘션 없이도 작동
-            if not is_thread and not bot_mentioned:
-                return
+            # 스레드인 경우: 봇이 생성한 스레드에서만 반응
+            if isinstance(message.channel, discord.Thread):
+                # 스레드의 첫 메시지(부모 메시지) 확인
+                try:
+                    starter_message = message.channel.starter_message
+                    if not starter_message:
+                        starter_message = await message.channel.parent.fetch_message(message.channel.id)
+                    
+                    # 봇이 작성한 메시지로 시작된 스레드가 아니면 무시
+                    if starter_message.author.id != self.bot.user.id:
+                        return
+                except:
+                    # 스레드 정보를 가져올 수 없으면 무시
+                    return
             
             try:
                 await self._handle_message(message)
@@ -614,5 +621,6 @@ if __name__ == "__main__":
     
     bot = JudgmentBot()
     bot.run(token)
+
 
 
