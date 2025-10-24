@@ -1,27 +1,24 @@
 """
-IDEA TRPG 판정 봇
-- Disco Elysium 스타일 키워드 판정 시스템
-- 통합 판정 시스템
-- 키워드 버튼 UI
-- 스레드 지원
-- trait 기반 보너스 시스템
+IDEA TRPG 키워드 봇
+- 키워드 검색 시스템 (자동 판정 포함)
+- 최적화된 캐싱 및 데이터 관리
+- JSON 기반 메시지 관리
 """
 
 import discord
 from discord.ext import commands
-from discord import ui
 import gspread
 from google.oauth2.service_account import Credentials
 import random
 import os
 import json
 import logging
-from typing import Optional, Dict, Tuple, List
+from typing import Optional, Dict, Tuple
 from dataclasses import dataclass
 from functools import lru_cache
 import asyncio
 import time
-import re
+from pathlib import Path
 
 # 로깅 설정
 logging.basicConfig(
@@ -30,14 +27,87 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# 메시지 로더
+class MessageLoader:
+    """JSON 파일에서 메시지 로드"""
+    
+    _messages = None
+    
+    @classmethod
+    def load(cls, json_path: str = 'research_messages.json') -> Dict:
+        """메시지 JSON 파일 로드"""
+        if cls._messages is None:
+            try:
+                # 여러 경로 시도
+                possible_paths = [
+                    json_path,
+                    Path(__file__).parent / json_path,
+                    Path.cwd() / json_path
+                ]
+                
+                for path in possible_paths:
+                    if Path(path).exists():
+                        with open(path, 'r', encoding='utf-8') as f:
+                            cls._messages = json.load(f)
+                        logger.info(f"Messages loaded from {path}")
+                        break
+                
+                if cls._messages is None:
+                    logger.warning(f"Messages file not found, using defaults")
+                    cls._messages = cls._get_defaults()
+                    
+            except Exception as e:
+                logger.error(f"Failed to load messages: {e}")
+                cls._messages = cls._get_defaults()
+        
+        return cls._messages
+    
+    @classmethod
+    def _get_defaults(cls) -> Dict:
+        """기본 메시지 (폴백)"""
+        return {
+            "errors": {
+                "character_not_found": "❌ 캐릭터 정보를 찾을 수 없습니다. 관리자에게 문의하세요.",
+                "keyword_not_found": "❌ '{keyword}' 키워드를 찾을 수 없습니다.",
+                "processing_error": "❌ 처리 중 오류가 발생했습니다.",
+                "no_access": "🤔 생각나지 않는다."
+            },
+            "judgment": {
+                "failure_message": "🤷‍♂️ 생각나는 게 없다.",
+                "success_format": "🎲 {result_text}\n\n{description}",
+                "failure_format": "🎲 {result_text}\n\n🤷‍♂️ 생각나는 게 없다."
+            },
+            "thresholds": {
+                "fail": {"text": "실패", "emoji": "🔴"},
+                "partial": {"text": "부분 성공", "emoji": "🟡"},
+                "success": {"text": "성공", "emoji": "🟢"}
+            },
+            "logging": {
+                "bot_ready": "아이디어에 대한 아이디어 - 키워드 시스템"
+            }
+        }
+    
+    @classmethod
+    def get(cls, *keys, **kwargs) -> str:
+        """중첩된 키로 메시지 가져오기"""
+        messages = cls.load()
+        value = messages
+        
+        for key in keys:
+            value = value.get(key, {})
+        
+        if isinstance(value, str) and kwargs:
+            return value.format(**kwargs)
+        
+        return value if isinstance(value, str) else str(value)
+
 # 상수
 class Config:
     SHEET_ID = '1D6yYvO7PTFnwKbuvMuUvjoIkP2n56JU4AH7dkWznn4M'
     SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
-    CACHE_TTL = 30  # 30초 캐시
+    CACHE_TTL = 30  # 30초 캐시 (개발/테스트용)
     MAX_RETRIES = 3
     RETRY_DELAY = 1
-    JUDGMENT_THRESHOLD = 18  # 판정 기준값
 
 # 데이터 클래스
 @dataclass(frozen=True, slots=True)
@@ -57,111 +127,13 @@ class KeywordData:
     type: str
     group: str
     description: str
-    trait: str  # ana, ins, ima, com
 
 @dataclass
 class JudgmentResult:
     success: bool
-    stat_name: str
-
-class StatButton(ui.Button):
-    """능력치 판정 버튼"""
-    def __init__(self, stat_name: str, stat_value: int, success_rate: int, 
-                 stat_key: str, has_bonus: bool, bot_instance):
-        label = f"{stat_name} | {success_rate}%"
-        if has_bonus:
-            label += " ⭐"
-        
-        super().__init__(
-            style=discord.ButtonStyle.primary if has_bonus else discord.ButtonStyle.secondary,
-            label=label,
-            custom_id=f"stat_{stat_key}"
-        )
-        self.stat_name = stat_name
-        self.stat_value = stat_value
-        self.success_rate = success_rate
-        self.stat_key = stat_key
-        self.has_bonus = has_bonus
-        self.bot_instance = bot_instance
-    
-    async def callback(self, interaction: discord.Interaction):
-        await interaction.response.defer()
-        username = interaction.user.name
-        await self.bot_instance._execute_stat_judgment(
-            interaction, username, self.stat_key, self.stat_name, 
-            self.stat_value, self.has_bonus
-        )
-
-class KeywordButton(ui.Button):
-    """키워드 버튼"""
-    def __init__(self, keyword: str, bot_instance):
-        super().__init__(
-            style=discord.ButtonStyle.secondary,
-            label=keyword[:80],
-            custom_id=f"kw_{keyword[:80]}"
-        )
-        self.keyword = keyword
-        self.bot_instance = bot_instance
-    
-    async def callback(self, interaction: discord.Interaction):
-        await interaction.response.defer()
-        username = interaction.user.name
-        await self.bot_instance._handle_keyword_from_button(
-            interaction, username, self.keyword
-        )
-
-class StatView(ui.View):
-    """능력치 선택 뷰"""
-    def __init__(self, character: Character, trait: str, bot_instance, timeout=180):
-        super().__init__(timeout=timeout)
-        
-        # trait 정규화
-        trait_lower = trait.lower().strip()
-        
-        # 각 능력치 버튼 추가
-        stats = [
-            ('분석', character.ANA, 'ana'),
-            ('통찰', character.INS, 'ins'),
-            ('상상력', character.IMA, 'ima')
-        ]
-        
-        for stat_name, stat_value, stat_key in stats:
-            has_bonus = (trait_lower == stat_key)
-            success_rate = self._calculate_success_rate(stat_value, has_bonus)
-            self.add_item(StatButton(
-                stat_name, stat_value, success_rate, stat_key, has_bonus, bot_instance
-            ))
-    
-    @staticmethod
-    def _calculate_success_rate(stat: int, has_bonus: bool) -> int:
-        """성공 확률 계산"""
-        success_count = 0
-        total_cases = 0
-        
-        if has_bonus:
-            # 보너스 있음: stat × D6 + D6 >= 18
-            for roll in range(1, 7):
-                for bonus in range(1, 7):
-                    total_cases += 1
-                    if stat * roll + bonus >= Config.JUDGMENT_THRESHOLD:
-                        success_count += 1
-        else:
-            # 보너스 없음: stat × D6 >= 18
-            for roll in range(1, 7):
-                total_cases += 1
-                if stat * roll >= Config.JUDGMENT_THRESHOLD:
-                    success_count += 1
-        
-        return int((success_count / total_cases) * 100)
-
-class KeywordView(ui.View):
-    """키워드 버튼 뷰"""
-    def __init__(self, keywords: List[str], bot_instance, timeout=300):
-        super().__init__(timeout=timeout)
-        
-        # 최대 25개 버튼 (Discord 제한)
-        for keyword in keywords[:25]:
-            self.add_item(KeywordButton(keyword, bot_instance))
+    total_score: int
+    roll_detail: str
+    result_text: str
 
 class SheetCache:
     """효율적인 구글 시트 캐싱 시스템"""
@@ -197,7 +169,7 @@ class SheetCache:
                 self._sheet = client.open_by_key(Config.SHEET_ID)
                 return True
             except Exception as e:
-                logger.warning(f"Connection attempt {attempt + 1} failed: {e}")
+                logger.warning(MessageLoader.get('logging', 'connection_failed', attempt=attempt + 1, error=e))
                 if attempt < Config.MAX_RETRIES - 1:
                     await asyncio.sleep(Config.RETRY_DELAY * (2 ** attempt))
         return False
@@ -215,22 +187,17 @@ class SheetCache:
         """안전한 문자열 변환"""
         return str(value).strip() if value else default
     
-    @staticmethod
-    def _normalize_keyword(keyword: str) -> str:
-        """키워드 정규화 - 괄호 제거"""
-        return keyword.strip().strip('[]').strip()
-    
     def _build_column_map(self, worksheet) -> Dict[str, int]:
         """컬럼 매핑 생성"""
         try:
             headers = worksheet.row_values(1)
             return {self._safe_str(h).lower(): idx + 1 for idx, h in enumerate(headers) if h}
         except Exception as e:
-            logger.error(f"Column map build failed: {e}")
+            logger.error(MessageLoader.get('logging', 'column_map_failed', error=e))
             return {}
     
     async def refresh(self) -> bool:
-        """캐시 갱신"""
+        """캐시 갱신 (최적화)"""
         async with self._lock:
             if not self._sheet and not await self._connect():
                 return False
@@ -255,17 +222,16 @@ class SheetCache:
                     if rec.get('name')
                 }
                 
-                # Keyword 캐싱 (trait 포함)
+                # Keyword 캐싱
                 general_sheet = self._sheet.worksheet('general')
                 keyword_records = general_sheet.get_all_records()
                 self._keyword_cache = {
-                    self._normalize_keyword(self._safe_str(rec['keyword'])).lower(): KeywordData(
-                        keyword=self._normalize_keyword(self._safe_str(rec['keyword'])),
+                    self._safe_str(rec['keyword']).lower(): KeywordData(
+                        keyword=self._safe_str(rec['keyword']),
                         score=self._safe_int(rec.get('score')),
                         type=self._safe_str(rec.get('type', '일반')),
                         group=self._safe_str(rec.get('group', 'common')),
-                        description=self._safe_str(rec.get('description')),
-                        trait=self._safe_str(rec.get('trait', 'com')).lower()
+                        description=self._safe_str(rec.get('description'))
                     )
                     for rec in keyword_records
                     if rec.get('keyword')
@@ -276,21 +242,22 @@ class SheetCache:
                     special_sheet = self._sheet.worksheet('special_responses')
                     special_records = special_sheet.get_all_records()
                     self._special_cache = {
-                        f"{self._safe_str(rec.get('character_name')).lower()}:{self._normalize_keyword(self._safe_str(rec.get('keyword'))).lower()}": 
+                        f"{self._safe_str(rec.get('character_name')).lower()}:{self._safe_str(rec.get('keyword')).lower()}": 
                         self._safe_str(rec.get('special_text'))
                         for rec in special_records
                         if rec.get('character_name') and rec.get('keyword') and rec.get('special_text')
                     }
                 except gspread.WorksheetNotFound:
-                    logger.warning("special_responses sheet not found")
+                    logger.warning(MessageLoader.get('logging', 'special_responses_not_found'))
                     self._special_cache = {}
                 
                 self._cache_time = time.time()
-                logger.info(f"Cache updated: {len(self._member_cache)} members, {len(self._keyword_cache)} keywords")
+                logger.info(MessageLoader.get('logging', 'cache_updated', 
+                           members=len(self._member_cache), keywords=len(self._keyword_cache)))
                 return True
                 
             except Exception as e:
-                logger.error(f"Cache refresh failed: {e}")
+                logger.error(MessageLoader.get('logging', 'cache_refresh_failed', error=e))
                 return False
     
     async def get_character(self, name: str) -> Optional[Character]:
@@ -303,14 +270,13 @@ class SheetCache:
         """키워드 조회"""
         if time.time() - self._cache_time > Config.CACHE_TTL:
             await self.refresh()
-        normalized = self._normalize_keyword(keyword).lower()
-        return self._keyword_cache.get(normalized)
+        return self._keyword_cache.get(self._safe_str(keyword).lower())
     
     async def get_special_response(self, char_name: str, keyword: str) -> Optional[str]:
         """특별 응답 조회"""
         if time.time() - self._cache_time > Config.CACHE_TTL:
             await self.refresh()
-        key = f"{self._safe_str(char_name).lower()}:{self._normalize_keyword(keyword).lower()}"
+        key = f"{self._safe_str(char_name).lower()}:{self._safe_str(keyword).lower()}"
         return self._special_cache.get(key)
     
     async def update_keywords(self, character: Character, new_keyword: str) -> bool:
@@ -323,7 +289,7 @@ class SheetCache:
             col = self._column_maps.get('member', {}).get('keyward_get')
             
             if not col:
-                logger.error("keyward_get column not found")
+                logger.error(MessageLoader.get('logging', 'keyward_get_not_found'))
                 return False
             
             keywords = [k.strip() for k in character.keyward_get.split(',') if k.strip()]
@@ -333,47 +299,78 @@ class SheetCache:
                 keywords.append(new_kw)
                 updated = ','.join(keywords)
                 member_sheet.update_cell(character.row_number, col, updated)
-                logger.info(f"Keywords updated for {character.name}")
+                logger.info(MessageLoader.get('logging', 'keywords_updated', character=character.name))
                 return True
             
             return True
             
         except Exception as e:
-            logger.error(f"Keyword update failed: {e}")
+            logger.error(MessageLoader.get('logging', 'keyword_update_failed', error=e))
             return False
 
 class JudgmentEngine:
-    """판정 엔진"""
+    """판정 엔진 - 키워드 조사용"""
     
     __slots__ = ()
     
     @staticmethod
-    def unified_judgment(character: Character) -> bool:
-        """통합 판정: ANA×D6 + INS×D6 + IMA×D6 >= 18"""
+    @lru_cache(maxsize=128)
+    def _calculate_thresholds(total: int) -> Tuple[str, str]:
+        """판정 기준 계산 (캐싱)"""
+        msg = MessageLoader.load()
+        thresholds = msg['thresholds']
+        
+        if total <= 15:
+            return thresholds['fail']['text'], thresholds['fail']['emoji']
+        elif total <= 22:
+            return thresholds['partial']['text'], thresholds['partial']['emoji']
+        else:
+            return thresholds['success']['text'], thresholds['success']['emoji']
+    
+    @classmethod
+    def keyword_judgment(cls, character: Character, keyword: KeywordData) -> JudgmentResult:
+        """키워드 판정 (type 가중치 포함)"""
         ana_roll = random.randint(1, 6)
         ins_roll = random.randint(1, 6)
         ima_roll = random.randint(1, 6)
         
-        total = (character.ANA * ana_roll + 
-                character.INS * ins_roll + 
-                character.IMA * ima_roll)
+        base = (character.ANA * ana_roll + 
+               character.INS * ins_roll + 
+               character.IMA * ima_roll)
         
-        return total >= Config.JUDGMENT_THRESHOLD
-    
-    @staticmethod
-    def stat_judgment(stat_value: int, has_bonus: bool) -> bool:
-        """능력치 판정"""
-        roll = random.randint(1, 6)
-        total = stat_value * roll
+        bonus = 0
+        bonus_detail = ""
         
-        if has_bonus:
-            bonus = random.randint(1, 6)
-            total += bonus
+        # 타입별 가중치 (플레이어는 모름)
+        if keyword.type.upper() == 'ANA':
+            bonus_roll = random.randint(1, 6)
+            bonus = character.ANA * bonus_roll
+            bonus_detail = f" + ANA({character.ANA}×{bonus_roll})"
+        elif keyword.type.upper() == 'INS':
+            bonus_roll = random.randint(1, 6)
+            bonus = character.INS * bonus_roll
+            bonus_detail = f" + INS({character.INS}×{bonus_roll})"
+        elif keyword.type.upper() == 'IMA':
+            bonus_roll = random.randint(1, 6)
+            bonus = character.IMA * bonus_roll
+            bonus_detail = f" + IMA({character.IMA}×{bonus_roll})"
         
-        return total >= Config.JUDGMENT_THRESHOLD
+        total = base + bonus
+        result_text, emoji = cls._calculate_thresholds(total)
+        
+        detail = (f"ANA({character.ANA}×{ana_roll}) + "
+                 f"INS({character.INS}×{ins_roll}) + "
+                 f"IMA({character.IMA}×{ima_roll}){bonus_detail} = {total}")
+        
+        return JudgmentResult(
+            success=result_text != "실패",
+            total_score=total,
+            roll_detail=detail,
+            result_text=f"{detail} → {result_text} {emoji}"
+        )
 
-class JudgmentBot:
-    """판정 봇 메인 클래스"""
+class KeywordBot:
+    """키워드 봇 메인 클래스"""
     
     def __init__(self):
         self.cache = SheetCache()
@@ -390,228 +387,69 @@ class JudgmentBot:
         
         @self.bot.event
         async def on_ready():
-            logger.info('아이디어에 대한 아이디어')
+            logger.info(MessageLoader.get('logging', 'bot_ready'))
             await self.cache.refresh()
         
         @self.bot.event
         async def on_message(message):
-            if message.author.bot:
-                return
-            
-            # 스레드 체크
-            if isinstance(message.channel, discord.Thread):
-                # 봇이 관여한 스레드인지 확인 (히스토리 체크)
-                try:
-                    async for msg in message.channel.history(limit=50):
-                        if self.bot.user in msg.mentions or msg.author.id == self.bot.user.id:
-                            # 봇 관련 스레드 - 멘션 없이도 작동
-                            logger.info(f"Bot's thread, processing message from {message.author.name}")
-                            await self._handle_message(message)
-                            return
-                    logger.info(f"Not bot's thread, ignoring")
-                except Exception as e:
-                    logger.error(f"Thread check error: {e}")
-                return
-            
-            # 일반 채널
-            if self.bot.user not in message.mentions:
+            if message.author.bot or self.bot.user not in message.mentions:
                 return
             
             try:
-                logger.info(f"Processing message from {message.author.name}")
                 await self._handle_message(message)
             except Exception as e:
-                logger.error(f"Error: {e}")
-                await message.reply("❌ 처리 중 오류가 발생했습니다.")
-    
-    def _extract_keyword_from_message(self, content: str) -> Optional[str]:
-        """메시지에서 키워드 추출"""
-        # 멘션 제거
-        content = re.sub(r'<@!?\d+>', '', content).strip()
-        
-        # 패턴 1: [키워드] 형태
-        match = re.search(r'\[([^\]]+)\]', content)
-        if match:
-            return match.group(1).strip()
-        
-        # 패턴 2: 판정 명령어 제거 후 나머지
-        content = content.replace('판정', '').strip()
-        
-        # 남은 텍스트가 있으면 키워드로 간주
-        if content:
-            return content.strip()
-        
-        return None
-    
-    def _extract_keywords_from_description(self, description: str) -> List[str]:
-        """설명에서 [키워드] 추출"""
-        keywords = re.findall(r'\[([^\]]+)\]', description)
-        # 중복 제거하되 순서 유지
-        seen = set()
-        unique = []
-        for kw in keywords:
-            if kw not in seen:
-                seen.add(kw)
-                unique.append(kw)
-        return unique
+                logger.error(MessageLoader.get('logging', 'message_handling_error', error=e))
+                await message.reply(MessageLoader.get('errors', 'processing_error'))
     
     async def _handle_message(self, message):
         """메시지 라우팅"""
-        content = message.content.lower()
-        username = message.author.name
-        
-        # 판정 체크
-        if '판정' in content:
-            keyword = self._extract_keyword_from_message(message.content)
-            if not keyword or keyword == '판정':
-                # 통합 판정
-                await self._handle_unified_judgment(message, username)
-                return
+        username = message.author.name  # 닉네임이 아닌 ID 사용
         
         # 키워드 검색
-        keyword = self._extract_keyword_from_message(message.content)
-        if keyword:
-            await self._handle_keyword(message, username, keyword)
-    
-    async def _handle_unified_judgment(self, message, username: str):
-        """통합 판정 처리"""
-        character = await self.cache.get_character(username)
-        
-        if not character:
-            await message.reply("정보를 찾을 수 없습니다. 관리자에게 문의하세요.")
-            return
-        
-        success = self.engine.unified_judgment(character)
-        
-        if success:
-            await message.reply("🎲 판정\n\n→ 성공 🟢")
-        else:
-            await message.reply("🎲 판정\n\n→ 실패 🔴")
+        words = [w for w in message.content.split() if not w.startswith('<@')]
+        if words:
+            await self._handle_keyword(message, username, words[0])
     
     async def _handle_keyword(self, message, username: str, keyword: str):
-        """키워드 검색 처리"""
+        """키워드 검색 처리 (자동 판정)"""
         character = await self.cache.get_character(username)
         
         if not character:
-            await message.reply("정보를 찾을 수 없습니다. 관리자에게 문의하세요.")
+            await message.reply(MessageLoader.get('errors', 'character_not_found'))
             return
         
         keyword_data = await self.cache.get_keyword(keyword)
         
         if not keyword_data:
-            await message.reply(f"'{keyword}'를 찾을 수 없습니다.")
+            await message.reply(MessageLoader.get('errors', 'keyword_not_found', keyword=keyword))
             return
         
         # 그룹 권한 체크
         if keyword_data.group != 'common' and character.group != keyword_data.group:
-            await message.reply("생각나지 않는다.")
+            await message.reply(MessageLoader.get('errors', 'no_access'))
             return
-        
-        # score가 0이면 판정 없이 바로 정보 제공
-        if keyword_data.score == 0:
-            await self._show_keyword_result(message, character, keyword_data, force_success=True)
-            return
-        
-        # score > 0이면 판정 필요
-        view = StatView(character, keyword_data.trait, self)
-        await message.reply("🎲 판정", view=view)
-    
-    async def _execute_stat_judgment(self, interaction: discord.Interaction, 
-                                     username: str, stat_key: str, stat_name: str,
-                                     stat_value: int, has_bonus: bool):
-        """능력치 판정 실행"""
-        character = await self.cache.get_character(username)
-        
-        if not character:
-            await interaction.followup.send("정보를 찾을 수 없습니다.", ephemeral=True)
-            return
-        
-        # 원본 메시지에서 키워드 추출
-        original_message = interaction.message.reference
-        if not original_message:
-            # interaction.message에서 직접 찾기
-            # 이전 메시지 검색 필요
-            pass
-        
-        # 간단하게: 최근 메시지에서 키워드 찾기
-        # 실제로는 interaction context에 키워드 저장 필요
-        # 임시: 마지막 입력 키워드 재사용
         
         # 판정 실행
-        success = self.engine.stat_judgment(stat_value, has_bonus)
+        result = self.engine.keyword_judgment(character, keyword_data)
         
-        if success:
-            result_msg = f"🎲 {stat_name} 판정\n\n→ 성공 🟢"
-            await interaction.followup.send(result_msg)
+        if result.success:
+            # 성공한 키워드 기록
+            await self.cache.update_keywords(character, keyword_data.keyword)
             
-            # 키워드 정보는 버튼 콜백에 저장 필요
-            # 임시로 생략
+            # 기본 설명
+            response = MessageLoader.get('judgment', 'success_format', 
+                                        result_text=result.result_text,
+                                        description=keyword_data.description)
+            
+            # 특별 응답 추가
+            special = await self.cache.get_special_response(character.name, keyword)
+            if special:
+                response += f"\n\n{special}"
         else:
-            result_msg = f"🎲 {stat_name} 판정\n\n→ 실패 🔴\n\n생각나는 게 없다."
-            await interaction.followup.send(result_msg)
-    
-    async def _show_keyword_result(self, message_or_interaction, character: Character, 
-                                   keyword_data: KeywordData, force_success: bool = False):
-        """키워드 결과 표시"""
-        # 성공한 키워드 기록
-        await self.cache.update_keywords(character, keyword_data.keyword)
+            response = MessageLoader.get('judgment', 'failure_format', 
+                                        result_text=result.result_text)
         
-        # 기본 설명
-        description_text = keyword_data.description
-        
-        # 특별 응답 추가
-        special = await self.cache.get_special_response(character.name, keyword_data.keyword)
-        if special:
-            description_text += f"\n\n{special}" 
-        
-        # 응답에서 키워드 추출
-        related_keywords = self._extract_keywords_from_description(description_text)
-
-        #본문에서 키워드 굵은 글씨로 표시 
-        description_display = re.sub(r'\[([^\]]+)\]', r'**\1**', description_text)
-        response = f"**{keyword_data.keyword}**\n\n{description_display}"
-        
-        # 버튼이 있으면 View 추가
-        if related_keywords:
-            view = KeywordView(related_keywords, self)
-            if hasattr(message_or_interaction, 'followup'):
-                await message_or_interaction.followup.send(response, view=view)
-            else:
-                await message_or_interaction.reply(response, view=view)
-        else:
-            if hasattr(message_or_interaction, 'followup'):
-                await message_or_interaction.followup.send(response)
-            else:
-                await message_or_interaction.reply(response)
-    
-    async def _handle_keyword_from_button(self, interaction: discord.Interaction, 
-                                          username: str, keyword: str):
-        """버튼에서 호출된 키워드 처리"""
-        character = await self.cache.get_character(username)
-        
-        if not character:
-            await interaction.followup.send("정보를 찾을 수 없습니다.", ephemeral=True)
-            return
-        
-        keyword_data = await self.cache.get_keyword(keyword)
-        
-        if not keyword_data:
-            await interaction.followup.send(f"'{keyword}'를 찾을 수 없습니다.", ephemeral=True)
-            return
-        
-        # 그룹 권한 체크
-        if keyword_data.group != 'common' and character.group != keyword_data.group:
-            await interaction.followup.send("생각나지 않는다.")
-            return
-        
-        # score가 0이면 판정 없이 바로 정보 제공
-        if keyword_data.score == 0:
-            await self._show_keyword_result(interaction, character, keyword_data, force_success=True)
-            return
-        
-        # score > 0이면 판정 필요
-        view = StatView(character, keyword_data.trait, self)
-        await interaction.followup.send("🎲 판정", view=view)
+        await message.reply(response)
     
     def run(self, token: str):
         """봇 실행"""
@@ -621,17 +459,8 @@ class JudgmentBot:
 if __name__ == "__main__":
     token = os.getenv('DISCORD_TOKEN_IDEA')
     if not token:
-        logger.error("DISCORD_TOKEN_IDEA environment variable not set")
+        logger.error(MessageLoader.get('logging', 'token_not_set'))
         exit(1)
     
-    bot = JudgmentBot()
+    bot = KeywordBot()
     bot.run(token)
-
-
-
-
-
-
-
-
-
