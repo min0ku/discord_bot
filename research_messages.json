@@ -3,13 +3,13 @@
     "character_not_found": "❌ 캐릭터 정보를 찾을 수 없습니다. 관리자에게 문의하세요.",
     "keyword_not_found": "❌ '{keyword}' 키워드를 찾을 수 없습니다.",
     "processing_error": "❌ 처리 중 오류가 발생했습니다.",
-    "no_access": "생각나지 않는다."
+    "no_access": "생각나지 않는다..",
+    "already_failed": "다시 돌이켜 봐도 생각나지 않는다 .."
   },
   "judgment": {
-    "failure_message": "생각나는 게 없다.",
-    "result_format": "{result_text}",
+    "failure_message_text": "생각나지 않는다..",
     "success_format": "{result_text}\n\n{description}",
-    "failure_format": "{result_text}\n\n생각나는 게 없다."
+    "failure_format": "{result_text}\n\n 생각나지 않는다.."
   },
   "thresholds": {
     "fail": {
@@ -23,6 +23,10 @@
     "success": {
       "text": "성공",
       "emoji": "🟢"
+    },
+    "re_read": {
+      "text": "되짚어 보면...",
+      "emoji": ""
     }
   },
   "logging": {
@@ -31,16 +35,6 @@
     "keywords_updated": "Keywords updated for {character}",
     "connection_failed": "Connection attempt {attempt} failed: {error}",
     "cache_refresh_failed": "Cache refresh failed: {error}",
-    "keyword_update_failed": "Keyword update failed: {error}",
-    "column_map_failed": "Column map build failed: {error}",
-    "message_handling_error": "Message handling error: {error}",
-    "special_responses_not_found": "special_responses sheet not found",
-    "keyward_get_not_found": "keyward_get column not found",
-    "token_not_set": "DISCORD_TOKEN_IDEA environment variable not set"
-  },
-  "errors": {
-    "already_acquired": "이미 획득한 정보입니다.",
-    "already_failed": "이미 조사했지만 알아내지 못했습니다."
+    "keyword_update_failed": "Keyword update failed: {error}"
   }
 }
-
