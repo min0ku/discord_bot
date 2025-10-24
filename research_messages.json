@@ -1,11 +1,41 @@
 {
   "errors": {
-    "character_not_found": "관리자에게 문의하세요",
-    "keyword_not_found": "'{keyword}'를 찾을 수 없습니다.",
+    "character_not_found": "❌ 캐릭터 정보를 찾을 수 없습니다. 관리자에게 문의하세요.",
+    "keyword_not_found": "❌ '{keyword}' 키워드를 찾을 수 없습니다.",
+    "processing_error": "❌ 처리 중 오류가 발생했습니다.",
     "no_access": "생각나지 않는다."
   },
   "judgment": {
-    "failure_message": "생각나지 않는다.",
-    "success_format": "{result_text}\n\n{description}"
+    "failure_message": "생각나는 게 없다.",
+    "result_format": "{result_text}",
+    "success_format": "{result_text}\n\n{description}",
+    "failure_format": "{result_text}\n\n생각나는 게 없다."
+  },
+  "thresholds": {
+    "fail": {
+      "text": "실패",
+      "emoji": "🔴"
+    },
+    "partial": {
+      "text": "부분 성공",
+      "emoji": "🟡"
+    },
+    "success": {
+      "text": "성공",
+      "emoji": "🟢"
+    }
+  },
+  "logging": {
+    "bot_ready": "아이디어에 대한 아이디어 - 키워드 시스템",
+    "cache_updated": "Cache updated: {members} members, {keywords} keywords",
+    "keywords_updated": "Keywords updated for {character}",
+    "connection_failed": "Connection attempt {attempt} failed: {error}",
+    "cache_refresh_failed": "Cache refresh failed: {error}",
+    "keyword_update_failed": "Keyword update failed: {error}",
+    "column_map_failed": "Column map build failed: {error}",
+    "message_handling_error": "Message handling error: {error}",
+    "special_responses_not_found": "special_responses sheet not found",
+    "keyward_get_not_found": "keyward_get column not found",
+    "token_not_set": "DISCORD_TOKEN_IDEA environment variable not set"
   }
 }
