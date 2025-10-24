@@ -37,5 +37,10 @@
     "special_responses_not_found": "special_responses sheet not found",
     "keyward_get_not_found": "keyward_get column not found",
     "token_not_set": "DISCORD_TOKEN_IDEA environment variable not set"
+  },
+  "errors": {
+    "already_acquired": "이미 획득한 정보입니다.",
+    "already_failed": "이미 조사했지만 알아내지 못했습니다."
   }
 }
+
