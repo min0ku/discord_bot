@@ -411,7 +411,7 @@ class KeywordBot:
             await self._handle_keyword(message, username, words[0])
     
     async def _handle_keyword(self, message, username: str, keyword: str):
-        """키워드 검색 처리 (자동 판정)"""
+        """키워드 검색 처리 (조건부 판정)"""
         character = await self.cache.get_character(username)
         
         if not character:
@@ -429,25 +429,33 @@ class KeywordBot:
             await message.reply(MessageLoader.get('errors', 'no_access'))
             return
         
-        # 판정 실행
-        result = self.engine.keyword_judgment(character, keyword_data)
-        
-        if result.success:
-            # 성공한 키워드 기록
-            await self.cache.update_keywords(character, keyword_data.keyword)
-            
-            # 기본 설명
-            response = MessageLoader.get('judgment', 'success_format', 
-                                        result_text=result.result_text,
-                                        description=keyword_data.description)
+        # score에 따라 판정 여부 결정
+        if keyword_data.score == 0:
+            # 판정 없이 바로 설명 표시
+            response = keyword_data.description
             
             # 특별 응답 추가
             special = await self.cache.get_special_response(character.name, keyword)
             if special:
                 response += f"\n\n{special}"
         else:
-            response = MessageLoader.get('judgment', 'failure_format', 
-                                        result_text=result.result_text)
+            # score > 0: 판정 실행
+            result = self.engine.keyword_judgment(character, keyword_data)
+            
+            if result.success:
+                # 성공한 키워드만 기록
+                await self.cache.update_keywords(character, keyword_data.keyword)
+                
+                # 성공 메시지 (판정 결과는 숨김)
+                response = "✅ 성공\n\n" + keyword_data.description
+                
+                # 특별 응답 추가
+                special = await self.cache.get_special_response(character.name, keyword)
+                if special:
+                    response += f"\n\n{special}"
+            else:
+                # 실패 메시지
+                response = "❌ 실패\n\n" + MessageLoader.get('judgment', 'failure_message')
         
         await message.reply(response)
     
