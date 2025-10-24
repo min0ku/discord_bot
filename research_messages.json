@@ -1,0 +1,11 @@
+{
+  "errors": {
+    "character_not_found": "관리자에게 문의하세요",
+    "keyword_not_found": "'{keyword}'를 찾을 수 없습니다.",
+    "no_access": "생각나지 않는다."
+  },
+  "judgment": {
+    "failure_message": "생각나지 않는다.",
+    "success_format": "{result_text}\n\n{description}"
+  }
+}
