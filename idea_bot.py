@@ -459,7 +459,7 @@ class KeywordBot:
 if __name__ == "__main__":
     token = os.getenv('DISCORD_TOKEN_IDEA')
     if not token:
-        logger.error(MessageLoader.get('logging', 'token_not_set'))
+        logger.error("DISCORD_TOKEN_IDEA environment variable not set")
         exit(1)
     
     bot = KeywordBot()
