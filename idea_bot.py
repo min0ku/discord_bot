@@ -1,7 +1,9 @@
 """
-IDEA TRPG 키워드 봇 - 최종본 (UX Writing 및 난이도 로직 개선)
+IDEA TRPG 키워드 봇 - 최종본 (score 플래그 + 버튼 오류 해결)
+- score(0, 1, 2)를 난이도 플래그로 사용
 - 획득 키워드 재조사 시 판정 결과 메시지 출력 X
 - 난이도별(score) 판정 결과 출력 수준 차등 적용
+- special_responses에 포함된 키워드도 버튼으로 추출
 """
 
 import discord
@@ -66,24 +68,24 @@ class MessageLoader:
     @classmethod
     def _get_defaults(cls) -> Dict:
         """기본 메시지 (폴백)"""
+        # research_messages.json 구조 기반
         return {
             "errors": {
                 "character_not_found": "❌ 캐릭터 정보를 찾을 수 없습니다. 관리자에게 문의하세요.",
                 "keyword_not_found": "❌ '{keyword}' 키워드를 찾을 수 없습니다.",
                 "processing_error": "❌ 처리 중 오류가 발생했습니다.",
-                "no_access": "생각나지 않는다..",
-                "already_failed": "다시 돌이켜 봐도 생각나지 않는다 ..."
+                "no_access": "🤔 접근 권한이 없는 키워드입니다.",
+                "already_failed": "🤷‍♂️ 이미 실패했습니다. 재조사는 할 수 없습니다."
             },
             "judgment": {
-                "failure_message_text": "생각나지 않는다...",
+                "failure_message": "🤷‍♂️ 생각나는 게 없다.",
                 "success_format": "{result_text}\n\n{description}",
-                "failure_format": "{result_text}\n\n 생각나지 않는다..."
+                "failure_format": "{result_text}\n\n🤷‍♂️ 생각나는 게 없다."
             },
             "thresholds": {
                 "fail": {"text": "실패", "emoji": "🔴"},
                 "partial": {"text": "부분 성공", "emoji": "🟡"},
-                "success": {"text": "성공", "emoji": "🟢"},
-                "re_read": {"text": "", "emoji": ""}
+                "success": {"text": "성공", "emoji": "🟢"}
             },
             "logging": {
                 "bot_ready": "아이디어에 대한 아이디어 - 키워드 시스템",
@@ -116,10 +118,8 @@ class Config:
     CACHE_TTL = 60  # 60초 캐시
     MAX_RETRIES = 3
     RETRY_DELAY = 1
-    # 난이도 '하'로 간주할 최소 score 값 (이 값 이상이면 난이도 하로 간주하여 판정 결과 텍스트 생략)
-    LOW_DIFFICULTY_SCORE_THRESHOLD = 15
 
-# 데이터 클래스
+# 데이터 클래스 (유지)
 @dataclass(frozen=True, slots=True)
 class Character:
     name: str
@@ -147,7 +147,7 @@ class JudgmentResult:
     result_text: str
 
 class SheetCache:
-    """효율적인 구글 시트 캐싱 시스템 (생략 - 기존 로직 유지)"""
+    """효율적인 구글 시트 캐싱 시스템 (기존 로직 유지)"""
     __slots__ = ('_sheet', '_member_cache', '_keyword_cache', '_special_cache', 
                  '_cache_time', '_column_maps', '_lock')
     
@@ -203,20 +203,18 @@ class SheetCache:
             headers = worksheet.row_values(1)
             return {self._safe_str(h).lower(): idx + 1 for idx, h in enumerate(headers) if h}
         except Exception as e:
-            logger.error(MessageLoader.get('logging', 'column_map_failed', error=e))
+            logger.error(f"Column map build failed: {e}")
             return {}
     
     async def refresh(self) -> bool:
-        """캐시 갱신 (최적화)"""
+        """캐시 갱신 (기존 로직 유지)"""
         async with self._lock:
             if not self._sheet and not await self._connect():
                 return False
             
             try:
-                # Member 캐싱
                 member_sheet = self._sheet.worksheet('member')
                 self._column_maps['member'] = self._build_column_map(member_sheet)
-                
                 member_records = member_sheet.get_all_records()
                 self._member_cache = {
                     self._safe_str(rec['name']).lower(): Character(
@@ -233,7 +231,6 @@ class SheetCache:
                     if rec.get('name')
                 }
                 
-                # Keyword 캐싱
                 general_sheet = self._sheet.worksheet('general')
                 keyword_records = general_sheet.get_all_records()
                 self._keyword_cache = {
@@ -248,7 +245,6 @@ class SheetCache:
                     if rec.get('keyword')
                 }
                 
-                # Special responses 캐싱
                 try:
                     special_sheet = self._sheet.worksheet('special_responses')
                     special_records = special_sheet.get_all_records()
@@ -259,7 +255,7 @@ class SheetCache:
                         if rec.get('character_name') and rec.get('keyword') and rec.get('special_text')
                     }
                 except gspread.WorksheetNotFound:
-                    logger.warning(MessageLoader.get('logging', 'special_responses_not_found'))
+                    logger.warning("special_responses sheet not found")
                     self._special_cache = {}
                 
                 self._cache_time = time.time()
@@ -318,7 +314,7 @@ class SheetCache:
             if updated != character.keyward_get:
                 member_sheet.update_cell(character.row_number, col, updated)
                 logger.info(MessageLoader.get('logging', 'keywords_updated', character=character.name))
-                self._cache_time = 0 # 캐시 무효화
+                self._cache_time = 0
             
             return True
             
@@ -344,7 +340,7 @@ class SheetCache:
             if updated != character.keyward_failed:
                 member_sheet.update_cell(character.row_number, col, updated)
                 logger.info(f"Failed keyword recorded for {character.name}: {failed_keyword}")
-                self._cache_time = 0 # 캐시 무효화
+                self._cache_time = 0
             
             return True
             
@@ -375,11 +371,11 @@ class JudgmentEngine:
     def get_concise_result(cls, total_score: int, keyword_score: int) -> str:
         """난이도별 간결한 판정 결과 텍스트만 추출"""
         
-        # 난이도 '하' (score >= 15): 판정 결과 텍스트 생략
-        if keyword_score >= Config.LOW_DIFFICULTY_SCORE_THRESHOLD: 
+        # score가 0이면 판정 결과 텍스트를 출력하지 않음 (난이도 '하' 효과)
+        if keyword_score == 0: 
             return "" 
 
-        # 난이도 '중'/'상': 간결한 성공/실패 텍스트만 표시
+        # score 1 (중) 또는 2 (상)일 경우: 간결한 성공/실패 텍스트만 표시
         text, emoji = cls._calculate_thresholds(total_score)
         
         if text == '부분 성공':
@@ -389,7 +385,18 @@ class JudgmentEngine:
     
     @classmethod
     def keyword_judgment(cls, character: Character, keyword: KeywordData) -> JudgmentResult:
-        """키워드 판정 (type 가중치 및 score 난이도 보정 반영)"""
+        """키워드 판정 (type 가중치 및 score 난이도 플래그 반영)"""
+        
+        # [SCORE 0 로직]: score가 0이면 판정을 건너뛰고 강제 성공 처리
+        if keyword.score == 0:
+             return JudgmentResult(
+                success=True,
+                total_score=100,
+                roll_detail="SCORE 0: 별도 판정 없이 성공 처리",
+                result_text="" 
+            )
+        
+        # 주사위 굴림
         ana_roll = random.randint(1, 6)
         ins_roll = random.randint(1, 6)
         ima_roll = random.randint(1, 6)
@@ -401,7 +408,7 @@ class JudgmentEngine:
         bonus = 0
         bonus_detail = ""
         
-        # 타입별 가중치 (플레이어는 모름)
+        # 타입별 가중치 (유지)
         if keyword.type.upper() == 'ANA':
             bonus_roll = random.randint(1, 6)
             bonus = character.ANA * bonus_roll
@@ -415,9 +422,13 @@ class JudgmentEngine:
             bonus = character.IMA * bonus_roll
             bonus_detail = f" + IMA({character.IMA}×{bonus_roll})"
 
-        # score를 난이도 보너스로 최종 점수에 반영
-        keyword_bonus = keyword.score
-        total = base + bonus + keyword_bonus
+        # [SCORE 1, 2 보정 로직]
+        actual_bonus = 0
+        if keyword.score == 2: # 난이도 상
+            actual_bonus = -10 
+        # score 1 (난이도 중)은 actual_bonus = 0
+        
+        total = base + bonus + actual_bonus
         
         # 상세 텍스트 (로그용)
         result_text_detail, emoji = cls._calculate_thresholds(total)
@@ -425,32 +436,33 @@ class JudgmentEngine:
         detail = (f"ANA({character.ANA}×{ana_roll}) + "
                  f"INS({character.INS}×{ins_roll}) + "
                  f"IMA({character.IMA}×{ima_roll}){bonus_detail} + "
-                 f"Keyword Bonus({keyword_bonus}) = {total} → {result_text_detail} {emoji}")
+                 f"Keyword Bonus({actual_bonus}) = {total} → {result_text_detail} {emoji}")
         
         return JudgmentResult(
             success=result_text_detail != "실패",
             total_score=total,
             roll_detail=detail,
-            result_text=cls.get_concise_result(total, keyword_bonus) # 간결한 결과 텍스트 반환
+            result_text=cls.get_concise_result(total, keyword.score) 
         )
 
-# Discord Button UI
+# Discord Button UI (유지)
 class KeywordButton(ui.Button):
+    # ... (기존 로직 유지) ...
     def __init__(self, keyword: str, bot_instance: 'KeywordBot'):
-        # 라벨 길이는 80자로 제한
         super().__init__(label=f"🔎 {keyword[:70]}", style=discord.ButtonStyle.secondary, custom_id=f"kw_{keyword[:70]}_{random.randint(0, 9999)}")
         self.keyword = keyword
         self.bot_instance = bot_instance
 
     async def callback(self, interaction: discord.Interaction):
-        await interaction.response.defer() # 응답 대기
+        await interaction.response.defer()
         username = interaction.user.name 
         await self.bot_instance._handle_keyword_from_button(interaction, username, self.keyword)
 
 class KeywordView(ui.View):
+    # ... (기존 로직 유지) ...
     def __init__(self, keywords: List[str], bot_instance: 'KeywordBot', *, timeout=300):
         super().__init__(timeout=timeout)
-        for keyword in keywords[:25]: # 최대 25개 버튼 제한
+        for keyword in keywords[:25]:
             self.add_item(KeywordButton(keyword, bot_instance))
 
 class KeywordBot:
@@ -467,7 +479,7 @@ class KeywordBot:
         self._setup_events()
     
     def _setup_events(self):
-        """이벤트 핸들러 설정 (생략)"""
+        """이벤트 핸들러 설정 (유지)"""
         
         @self.bot.event
         async def on_ready():
@@ -494,7 +506,7 @@ class KeywordBot:
             await self._handle_keyword(message, username, words[0])
 
     def _extract_keywords_from_description(self, text: str) -> List[str]:
-        """설명에서 [키워드] 추출"""
+        """설명에서 [키워드] 추출 (유지)"""
         keywords = re.findall(r'\[([^\]]+)\]', text)
         seen = set()
         unique = []
@@ -510,23 +522,27 @@ class KeywordBot:
                                    result_text: Optional[str] = None):
         """키워드 결과 표시 (버튼 포함)"""
         
-        # 1. 난이도 '하' 또는 재조사(획득 키워드) 시: result_text가 None/""이면 설명만 출력
+        # 1. 기본 메시지 생성
         if not result_text:
+            # result_text가 없으면 설명만 출력 (score=0 또는 재조사)
             response = keyword_data.description
-        # 2. 난이도 '중'/'상' 성공/실패 시: result_text가 있으면 성공 포맷 사용
         else:
+            # result_text가 있으면 성공 포맷 사용 (score=1/2 성공)
             response = MessageLoader.get('judgment', 'success_format', 
                                         result_text=result_text,
                                         description=keyword_data.description)
         
-        # 특별 응답 추가
+        # 2. 특별 응답 추가
         special = await self.cache.get_special_response(character.name, keyword_data.keyword)
         if special:
+            # special_responses는 항상 최종 메시지에 추가됨
             response += f"\n\n{special}"
         
-        # 응답에서 키워드 추출 및 버튼 생성 (이하 기존 로직 유지)
-        related_keywords = self._extract_keywords_from_description(keyword_data.description)
+        # 3. [버튼 오류 해결 로직] 최종 메시지에서 키워드 추출
+        # description + special_responses 모두에서 키워드 추출
+        related_keywords = self._extract_keywords_from_description(response)
         
+        # 4. 응답 전송
         if related_keywords:
             view = KeywordView(related_keywords, self)
             if hasattr(message_or_interaction, 'followup'):
@@ -551,29 +567,29 @@ class KeywordBot:
         acquired_keywords = {k.strip() for k in character.keyward_get.split(',') if k.strip()}
         failed_keywords = {k.strip() for k in character.keyward_failed.split(',') if k.strip()}
 
-        # [재조사 허용 및 메시지 삭제 로직]
+        # 재조사 로직 (score=0과 동일하게 result_text=""로 처리)
         if keyword_data.keyword in acquired_keywords:
-            # result_text를 None으로 전달하여 메시지 없이 설명만 보여줌
             await self._show_keyword_result(message, character, keyword_data) 
             return
 
         if keyword_data.keyword in failed_keywords:
             return await message.reply(MessageLoader.get('errors', 'already_failed'))
 
-        # [판정 및 난이도별 결과 출력 로직]
+        # 판정 실행
         result = self.engine.keyword_judgment(character, keyword_data)
-        
-        # 난이도에 따른 간결한 결과 텍스트 생성 (난이도 '하'는 빈 문자열 반환)
-        concise_result = self.engine.get_concise_result(result.total_score, keyword_data.score)
+        concise_result = result.result_text # score 0이면 "" 반환, 1/2 성공/실패 텍스트 반환
 
         if result.success:
             await self.cache.update_keywords(character, keyword_data.keyword)
-            # 난이도 '하' (concise_result="")는 result_text=None과 동일하게 처리됨
+            # 성공 시 _show_keyword_result로 이동 (score 0 / 재조사 시 result_text=""로 처리됨)
             await self._show_keyword_result(message, character, keyword_data, result_text=concise_result)
         else:
             await self.cache.update_failed_keywords(character, keyword_data.keyword)
+            # 실패 시 failure_format 사용
             response = MessageLoader.get('judgment', 'failure_format', result_text=concise_result)
+            # 특별 응답은 실패 시 출력되지 않으므로, 이 시점에서 바로 응답
             await message.reply(response)
+
 
     async def _handle_keyword_from_button(self, interaction: discord.Interaction, 
                                           username: str, keyword: str):
@@ -588,18 +604,17 @@ class KeywordBot:
         acquired_keywords = {k.strip() for k in character.keyward_get.split(',') if k.strip()}
         failed_keywords = {k.strip() for k in character.keyward_failed.split(',') if k.strip()}
 
-        # [재조사 허용 및 메시지 삭제 로직]
+        # 재조사 로직
         if keyword_data.keyword in acquired_keywords:
-            # result_text를 None으로 전달하여 메시지 없이 설명만 보여줌
             await self._show_keyword_result(interaction, character, keyword_data) 
             return
 
         if keyword_data.keyword in failed_keywords:
             return await interaction.followup.send(MessageLoader.get('errors', 'already_failed'))
 
-        # [판정 및 난이도별 결과 출력 로직]
+        # 판정 실행
         result = self.engine.keyword_judgment(character, keyword_data)
-        concise_result = self.engine.get_concise_result(result.total_score, keyword_data.score)
+        concise_result = result.result_text
         
         if result.success:
             await self.cache.update_keywords(character, keyword_data.keyword)
@@ -617,7 +632,7 @@ class KeywordBot:
 if __name__ == "__main__":
     token = os.getenv('DISCORD_TOKEN_IDEA')
     if not token:
-        logger.error(MessageLoader.get('logging', 'token_not_set'))
+        logger.error("DISCORD_TOKEN_IDEA 환경 변수가 설정되지 않았습니다.")
         exit(1)
     
     bot = KeywordBot()
