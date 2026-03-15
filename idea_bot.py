@@ -113,7 +113,7 @@ class MessageLoader:
 
 # 상수
 class Config:
-    SHEET_ID = '1D6yYvO7PTFnwKbuvMuUvjoIkP2n56JU4AH7dkWznn4M'
+    SHEET_ID = '1D**********wKbuvMuUvjo********************' #   여러분의 구글 시트 토큰 입력
     SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
     CACHE_TTL = 60  # 60초 캐시
     MAX_RETRIES = 3
